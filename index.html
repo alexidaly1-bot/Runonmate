@@ -281,6 +281,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 <input type="file" id="fileInput" accept="image/*" multiple hidden>
 <input type="file" id="camInput" accept="image/*" capture="environment" hidden>
 <input type="file" id="replaceInput" accept="image/*" hidden>
+<input type="file" id="importInput" accept=".md,text/markdown,text/plain" hidden>
 
 <!-- drawing dialog -->
 <dialog id="drawDlg" aria-label="Hand-write or draw">
@@ -321,6 +322,10 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
       <button class="btn" id="expMd"><svg class="i" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Export Markdown</button>
     </div>
     <p class="small">PDF: choose <b>Save as PDF</b> as the printer.</p>
+
+    <h3>Import</h3>
+    <p class="small">Bring in notes from another copy of Runonmate: export Markdown there, then pick that file here. Dates, times, tags and pictures are kept. Notes already here aren’t doubled up.</p>
+    <div class="row"><button class="btn" id="impMd"><svg class="i" viewBox="0 0 24 24"><path d="M12 20V9M7 14l5-5 5 5M5 4h14"/></svg>Import Markdown</button><span class="small" id="impResult"></span></div>
 
     <h3>AI tagging</h3>
     <p class="small">Every entry is read and tagged automatically in the background.</p>
@@ -1488,6 +1493,71 @@ async function exportMarkdown() {
   }
   download(new Blob([md], { type: 'text/markdown;charset=utf-8' }), `runonmate-notebook-${stamp()}.md`);
 }
+/* Import a Markdown file made by "Export Markdown" */
+function parseDayText(s) {
+  const m = String(s).match(/(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})/);
+  if (!m) return null;
+  const mon = MONS.findIndex(x => x.toLowerCase() === m[2].toLowerCase());
+  return mon < 0 ? null : new Date(+m[3], mon, +m[1]);
+}
+function parseExport(md) {
+  const lines = md.replace(/\r\n?/g, '\n').split('\n');
+  const items = []; let day = null, cur = null;
+  const finish = () => { if (cur) items.push(cur); cur = null; };
+  for (const line of lines) {
+    const h = line.match(/^##\s+(.+)$/);
+    if (h) { finish(); day = parseDayText(h[1]); continue; }
+    if (/^---\s*$/.test(line) || /^#\s/.test(line)) { finish(); continue; }
+    const t = line.match(/^\*\*(\d{1,2}):(\d{2})\*\*(?:\s+_\(edited (.+?)\)_)?\s*$/);
+    if (t && day) {
+      finish();
+      const c = new Date(day); c.setHours(+t[1], +t[2], 0, 0);
+      let upd = +c;
+      if (t[3]) { const d2 = parseDayText(t[3]), hm = t[3].match(/(\d{1,2}):(\d{2})\s*$/); if (d2 && hm) { d2.setHours(+hm[1], +hm[2], 0, 0); upd = +d2; } }
+      cur = { created: +c, updated: upd, edited: !!t[3], text: [], images: [], found: [], tags: [] };
+      continue;
+    }
+    if (!cur) continue;
+    const img = line.match(/^!\[(.*?)\]\((data:[^)]+)\)\s*$/);
+    if (img) { cur.images.push({ alt: img[1], data: img[2] }); continue; }
+    if (/^>\s?/.test(line)) { cur.found.push(line.replace(/^>\s?/, '').replace(/^Text found:\s*/, '')); continue; }
+    const tg = line.match(/^Tags:\s*(.*)$/);
+    if (tg) { cur.tags = (tg[1].match(/#[^\s#]+/g) || []).map(normTag).filter(Boolean); continue; }
+    cur.text.push(line.replace(/ {2}$/, ''));
+  }
+  finish();
+  return items.map(it => ({ ...it, text: it.text.join('\n').replace(/^\n+|\n+$/g, ''), found: it.found.join('\n').trim() }));
+}
+async function importMarkdown(md) {
+  const items = parseExport(md);
+  if (!items.length) throw new Error('This file doesn’t look like a Runonmate export (no dated entries found).');
+  const key = (c, t) => Math.floor(c / 60000) + '|' + t.trim();
+  const have = new Set(state.entries.map(e => key(e.created, e.type === 'text' ? e.text : e.caption)));
+  let added = 0, skipped = 0, n = 0;
+  for (const it of items) {
+    n++;
+    if (have.has(key(it.created, it.text))) { skipped++; continue; }
+    const base = { created: it.created + (n % 60000), updated: Math.max(it.updated, it.created), edited: it.edited, status: 'done', analysedBy: 'import', autoTags: it.tags };
+    let e;
+    if (it.images.length) {
+      const im = it.images[0];
+      const blob = await (await fetch(im.data)).blob();
+      let w = 0, h = 0; try { const b = await createImageBitmap(blob); w = b.width; h = b.height; b.close && b.close(); } catch {}
+      const blobId = uid(); await DB.putBlob(blobId, blob);
+      const ink = /^Hand-writing/i.test(im.alt);
+      // a drawing comes back as a picture (the pen strokes themselves aren't in the export)
+      e = newEntry('image', { ...base, blobId, w: ink ? w / 2 : w, h: ink ? h / 2 : h, caption: it.text, ocrText: it.found, readRev: 1 });
+    } else {
+      if (!it.text.trim()) continue;
+      e = newEntry('text', { ...base, text: it.text });
+    }
+    state.entries.push(e); state.byId.set(e.id, e); await DB.put(e);
+    have.add(key(it.created, it.text)); added++;
+  }
+  state.entries.sort((a, b) => a.created - b.created);
+  Corpus.bump(); renderFeed(); renderTags();
+  return { added, skipped };
+}
 const APP = window.RunonmateAndroid || null;   // present when running inside the Android app
 async function download(blob, name) {
   if (APP) { const d = await blobToDataURL(blob); APP.saveFile(name, blob.type || 'application/octet-stream', d.split(',')[1]); return; }
@@ -1636,6 +1706,13 @@ function wire() {
     catch (err) { out.textContent = '⚠ ' + err.message; }
   };
   $('#expMd').onclick = exportMarkdown;
+  $('#impMd').onclick = () => { $('#importInput').value = ''; $('#importInput').click(); };
+  $('#importInput').onchange = async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    const out = $('#impResult'); out.textContent = '⏳ Importing…';
+    try { const r = await importMarkdown(await f.text()); out.textContent = `✓ Added ${r.added} ${r.added === 1 ? 'entry' : 'entries'}${r.skipped ? `, skipped ${r.skipped} already here` : ''}.`; toast(out.textContent); }
+    catch (err) { out.textContent = '⚠ ' + err.message; }
+  };
   $('#expPdf').onclick = exportPdf;
   $('#ocrPrefetch').onclick = async () => {
     const b = $('#ocrPrefetch'); b.disabled = true; b.textContent = '⏳ Downloading text reader…';

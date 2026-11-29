@@ -99,11 +99,14 @@ public class MainActivity extends Activity {
                     intent.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
                     intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 } else {
+                    boolean imagesOnly = true;
+                    String[] accept = params.getAcceptTypes();
+                    if (accept != null) for (String a : accept) if (a != null && !a.isEmpty() && !a.startsWith("image/")) imagesOnly = false;
                     Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
                     pick.addCategory(Intent.CATEGORY_OPENABLE);
-                    pick.setType("image/*");
+                    pick.setType(imagesOnly ? "image/*" : "*/*");   // notes import needs a .md file
                     pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
-                    intent = Intent.createChooser(pick, "Choose image");
+                    intent = Intent.createChooser(pick, imagesOnly ? "Choose image" : "Choose file");
                 }
                 try {
                     startActivityForResult(intent, REQ_FILE);
