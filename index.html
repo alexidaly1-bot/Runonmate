@@ -8,7 +8,8 @@
 <meta name="description" content="Runonmate: one continuous run-on notebook. Type, hand-write, draw or add images. Auto timestamps and tags.">
 <title>Runonmate</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23fbf9f3'/%3E%3Cpath d='M14 18h36M14 30h36M14 42h24' stroke='%231d1d1b' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M20 8v48' stroke='%23b5544a' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <style>
 :root{
   --paper:#fbf9f3; --ink:#1d1d1b; --muted:#615e57; --line:#e2ddd0; --margin:#d4a59c;
@@ -1487,7 +1488,9 @@ async function exportMarkdown() {
   }
   download(new Blob([md], { type: 'text/markdown;charset=utf-8' }), `runonmate-notebook-${stamp()}.md`);
 }
-function download(blob, name) {
+const APP = window.RunonmateAndroid || null;   // present when running inside the Android app
+async function download(blob, name) {
+  if (APP) { const d = await blobToDataURL(blob); APP.saveFile(name, blob.type || 'application/octet-stream', d.split(',')[1]); return; }
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
 }
@@ -1514,8 +1517,9 @@ async function exportPdf() {
   if (!state.entries.length) { toast('Nothing to export yet'); return; }
   toast('Preparing PDF…');
   await buildPrint();
-  const oldTitle = document.title; document.title = `runonmate-notebook-${stamp()}`;
   $('#setDlg').close();
+  if (APP) { APP.print(`runonmate-notebook-${stamp()}`); return; }
+  const oldTitle = document.title; document.title = `runonmate-notebook-${stamp()}`;
   const restore = () => { document.title = oldTitle; $('#print').innerHTML = ''; window.removeEventListener('afterprint', restore); };
   window.addEventListener('afterprint', restore);
   setTimeout(() => window.print(), 60);
@@ -1651,6 +1655,15 @@ function wire() {
     updateFilterBar();
   });
 }
+/* Android back button: close whatever is open first */
+window.__androidBack = () => {
+  const d = $$('dialog[open]').pop();
+  if (d) { if (d.id === 'drawDlg') $('#drawCancel').click(); else d.close(); return true; }
+  const ed = $('article.editing [data-a=cancel]'); if (ed) { ed.click(); return true; }
+  if ($('#panel').classList.contains('open') && !WIDE()) { closePanel(); return true; }
+  if (state.filtered) { clearFilter(); return true; }
+  return false;
+};
 function updateOrderBtn() {
   const asc = settings.order === 'asc';
   $('#orderShort').textContent = asc ? 'Oldest ↑' : 'Newest ↑';
@@ -1669,7 +1682,7 @@ async function init() {
   Corpus.bump();
   renderFeed(); renderTags();
   for (const e of all) if (e.status !== 'done') Analyser.enqueue(e.id);
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (!APP && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 init();
 </script>
